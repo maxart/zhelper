@@ -1,12 +1,14 @@
 # ZHelper
 
-Control your **ASUS ROG Flow Z13 (GZ302)** from the [Omarchy](https://omarchy.org/) bar. Switch between six power modes, edit fan curves, set a charge limit, adjust the display, reserve GPU memory and tune the built-in speakers.
+Control your **2025 ASUS ROG Flow Z13 (GZ302)** from the [Omarchy](https://omarchy.org/) bar. Switch between six power modes, edit fan curves, adjust the display, reserve GPU memory, set a charge limit and tune the built-in speakers.
 
 <picture>
-  <source media="(max-width: 700px)" srcset="media/zhelper-performance.png">
+  <source media="(max-width: 700px)" srcset="media/zhelper-mobile.png">
   <source media="(prefers-reduced-motion: reduce)" srcset="media/zhelper.png">
-  <img src="media/zhelper.gif" alt="Adjusting custom power limits and an eight-point fan curve in ZHelper, alongside charge, display and GPU memory controls.">
+  <img src="media/zhelper.gif" alt="ZHelper with Eco+ selected among six power modes. The Display tab shows 60 Hz selected, with auto-rotate and panel overdrive off.">
 </picture>
+
+[Performance](media/zhelper-performance.png) · [Display](media/zhelper-display.png) · [Memory](media/zhelper-memory.png) · [Battery](media/zhelper-battery.png) · [Audio](media/zhelper-audio.png)
 
 ## Install
 

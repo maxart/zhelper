@@ -25,7 +25,7 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function showTab(name: string): void {
-      if (["performance", "battery", "memory", "audio"].indexOf(name) < 0) return
+      if (root.tabIds.indexOf(name) < 0) return
       root.tab = name
       root.open()
     }
@@ -48,6 +48,7 @@ Panel {
   property var audio: null
 
   property var status: null
+  readonly property var tabIds: ["performance", "display", "memory", "battery", "audio"]
   property string tab: "performance"
   property int modeCursor: -1
   property bool cursorActive: false
@@ -452,12 +453,9 @@ Panel {
           fontFamily: root.fontFamily
           fontSize: Style.font.bodySmall
           value: root.tab
-          options: [
-            { value: "performance", label: root.t("tab.performance") },
-            { value: "battery", label: root.t("tab.battery") },
-            { value: "memory", label: root.t("tab.memory") },
-            { value: "audio", label: root.t("tab.audio") }
-          ]
+          options: root.tabIds.map(function(id) {
+            return { value: id, label: root.t("tab." + id) }
+          })
           onChanged: function(v) { root.tab = v }
 
           // ================= Performance tab =================
@@ -468,26 +466,17 @@ Panel {
 
           RowLayout {
             width: parent.width
-            spacing: Style.space(6)
+            spacing: Style.space(5)
 
             Repeater {
               model: Model.MODES
-              Button {
+              ModeTile {
                 required property var modelData
                 required property int index
                 Layout.fillWidth: true
+                Layout.preferredWidth: 1
                 Layout.minimumWidth: 0
-                iconText: Model.modeIcon(modelData)
-                iconSize: Style.font.title
-                text: root.t("mode." + modelData)
-                tooltipText: root.modeTip(modelData)
-                fontSize: Style.font.caption
-                foreground: root.fg
-                fontFamily: root.fontFamily
-                horizontalPadding: Style.space(4)
-                verticalPadding: Style.spacing.controlPaddingY + Style.space(2)
-                bordered: true
-                active: root.mode === modelData
+                mode: modelData
                 hasCursor: root.cursorActive && root.modeCursor === index
                 onClicked: root.setMode(modelData)
                 onHovered: function(h) { if (h) { root.cursorActive = true; root.modeCursor = index } }
@@ -571,41 +560,12 @@ Panel {
           }
         }
 
-        // ================= Battery & Display tab =================
+        // ================= Display tab =================
         Column {
-          visible: root.tab === "battery"
+          visible: root.tab === "display"
           width: parent.width
           spacing: Style.space(10)
 
-          PanelSectionHeader { text: root.t("section.battery"); foreground: root.fg; fontFamily: root.fontFamily }
-          ButtonGroup {
-            width: parent.width
-            foreground: root.fg
-            fontFamily: root.fontFamily
-            fontSize: Style.font.bodySmall
-            focusable: false
-            value: root.status && root.status.chargeLimit !== null ? String(root.status.chargeLimit) : ""
-            options: ["60", "70", "80", "90", "100"].map(function(v) { return { value: v, label: root.n(Number(v)) + "%" } })
-            onChanged: function(v) { root.setChargeLimit(Number(v)) }
-          }
-          PlainText {
-            // Above the limit on AC the battery just sits idle: the firmware
-            // stops charging but cannot drain it while plugged in.
-            readonly property bool holding: root.status && root.status.onAc
-              && Model.num(root.status.chargeLimit) !== null && Model.num(root.status.batteryCapacity) !== null
-              && root.status.batteryCapacity > root.status.chargeLimit
-            text: holding
-              ? root.t("battery.holding").arg(root.n(root.status.batteryCapacity)).arg(root.n(root.status.chargeLimit))
-              : root.t("battery.hint")
-            font.bold: holding
-            opacity: holding ? 0.9 : 0.6
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-            width: parent.width
-          }
-
-          PanelSeparator { foreground: root.fg }
-          PanelSectionHeader { text: root.t("section.display"); foreground: root.fg; fontFamily: root.fontFamily }
           Item {
             width: parent.width
             implicitHeight: Math.max(refreshLabels.implicitHeight, refreshGroup.implicitHeight)
@@ -681,6 +641,40 @@ Panel {
               root.umaBusy = true
               root.run([root.memoryHelper, "apply", index, String(mib)])
             }
+          }
+        }
+
+        // ================= Battery tab =================
+        Column {
+          visible: root.tab === "battery"
+          width: parent.width
+          spacing: Style.space(10)
+
+          PanelSectionHeader { text: root.t("section.battery"); foreground: root.fg; fontFamily: root.fontFamily }
+          ButtonGroup {
+            width: parent.width
+            foreground: root.fg
+            fontFamily: root.fontFamily
+            fontSize: Style.font.bodySmall
+            focusable: false
+            value: root.status && root.status.chargeLimit !== null ? String(root.status.chargeLimit) : ""
+            options: ["60", "70", "80", "90", "100"].map(function(v) { return { value: v, label: root.n(Number(v)) + "%" } })
+            onChanged: function(v) { root.setChargeLimit(Number(v)) }
+          }
+          PlainText {
+            // Above the limit on AC the battery just sits idle: the firmware
+            // stops charging but cannot drain it while plugged in.
+            readonly property bool holding: root.status && root.status.onAc
+              && Model.num(root.status.chargeLimit) !== null && Model.num(root.status.batteryCapacity) !== null
+              && root.status.batteryCapacity > root.status.chargeLimit
+            text: holding
+              ? root.t("battery.holding").arg(root.n(root.status.batteryCapacity)).arg(root.n(root.status.chargeLimit))
+              : root.t("battery.hint")
+            font.bold: holding
+            opacity: holding ? 0.9 : 0.6
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+            width: parent.width
           }
         }
 
@@ -792,6 +786,62 @@ Panel {
     textFormat: Text.PlainText
     color: root.fg
     font.family: root.fontFamily
+  }
+
+  component ModeTile: Button {
+    id: tile
+    required property string mode
+    implicitHeight: contents.implicitHeight + Style.space(14)
+    foreground: root.fg
+    background: Style.normalFillFor(foreground, accent)
+    bordered: true
+    active: root.mode === mode
+    tooltipText: root.modeTip(mode)
+    Accessible.role: Accessible.RadioButton
+    Accessible.name: label.text
+    Accessible.checkable: true
+    Accessible.checked: active
+    Accessible.onPressAction: clicked()
+
+    // Keep the active mode distinct from the hover and keyboard cursor.
+    Rectangle {
+      anchors.fill: parent
+      visible: tile.active
+      radius: tile.radius
+      border.width: Style.space(2)
+      border.color: tile.accent
+      gradient: Gradient {
+        GradientStop { position: 0; color: Qt.alpha(tile.accent, 0.16) }
+        GradientStop { position: 0.4; color: Qt.alpha(tile.accent, 0) }
+      }
+    }
+
+    Column {
+      id: contents
+      anchors.centerIn: parent
+      width: Math.max(0, parent.width - Style.space(8))
+      spacing: Style.space(4)
+
+      OpticalGlyph {
+        width: parent.width
+        height: Style.font.title
+        paintedSize: height
+        fontSize: Style.font.iconLarge
+        fontFamily: root.fontFamily
+        color: root.fg
+        text: Model.modeIcon(tile.mode)
+      }
+      PlainText {
+        id: label
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        font.pixelSize: Style.font.caption
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: Math.round(font.pixelSize * 0.8)
+        elide: Text.ElideRight
+        text: root.t("mode." + tile.mode)
+      }
+    }
   }
 
   component TabSection: Column {
