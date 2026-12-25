@@ -1,0 +1,591 @@
+#!/bin/bash
+# ZHelper hardware controls for the ASUS ROG Flow Z13 (GZ302).
+#
+# Hardware and system interfaces:
+#   asus-armoury firmware attributes   PPT limits, panel overdrive, boot sound
+#   asus_custom_fan_curve hwmon        8-point CPU/GPU fan curves
+#   power-profiles-daemon              platform profile + CPU EPP
+#   BAT0 charge_control_end_threshold  battery charge limit
+#   ttm.pages_limit (Limine drop-in)   GPU shared memory (GTT) pool size
+#
+# Read commands (status) run as any user. Write commands need root and are
+# reached from the shell plugin through pkexec (see the polkit policy).
+
+set -uo pipefail
+export LC_ALL=C
+
+CONF_DIR=/etc/zhelper
+CONF=$CONF_DIR/config.json
+LOCK=/run/zhelper.lock
+ARM=/sys/class/firmware-attributes/asus-armoury/attributes
+BAT=/sys/class/power_supply/BAT0
+AC=/sys/class/power_supply/AC0
+BOOST=/sys/devices/system/cpu/cpufreq/boost
+GTT_DROPIN=/etc/limine-entry-tool.d/zhelper-gtt.conf
+PPD_DEST=net.hadess.PowerProfiles
+PPD_PATH=/net/hadess/PowerProfiles
+
+MODES=(ecoplus eco silent balanced turbo custom)
+
+# name  base-ppd-profile  pl1(SPL) pl2(SPPT) pl3(FPPT) cpu-boost  gpu-dpm-level  cpu-max-kHz
+# Eco and Eco+ share the lowest firmware power limits. Eco+ also caps
+# each CPU policy at 2 GHz. Actual limits are clamped to the firmware range.
+preset() {
+  case $1 in
+    ecoplus)  echo "power-saver 28 32 45 0 low 2000000" ;;
+    eco)      echo "power-saver 28 32 45 0 low max" ;;
+    silent)   echo "power-saver 38 45 60 1 auto max" ;;
+    balanced) echo "balanced 52 62 75 1 auto max" ;;
+    turbo)    echo "performance 80 92 93 1 auto max" ;;
+    *) return 1 ;;
+  esac
+}
+
+die() { echo "zhelper: $*" >&2; exit 1; }
+log() { echo "zhelper: $*" >&2; }
+need_root() { [[ $EUID -eq 0 ]] || die "this command needs root"; }
+is_int() { [[ $1 =~ ^(0|[1-9][0-9]{0,2})$ ]]; }
+
+hwmon_by_name() {
+  local h
+  for h in /sys/class/hwmon/hwmon*; do
+    [[ $(<"$h/name") == "$1" ]] 2>/dev/null && { echo "$h"; return 0; }
+  done
+  return 1
+}
+
+read_or() { local v; v=$(cat "$1" 2>/dev/null) && echo "$v" || echo "${2:-null}"; }
+
+default_config() {
+  cat <<'EOF'
+{
+  "version": 1,
+  "variant": { "power-saver": "silent", "balanced": "balanced", "performance": "turbo" },
+  "custom": {
+    "base": "performance",
+    "pl1": 60, "pl2": 75, "pl3": 86,
+    "fanCurve": null
+  },
+  "chargeLimit": null
+}
+EOF
+}
+
+load_config() {
+  if [[ -r $CONF ]] && jq -e . "$CONF" >/dev/null 2>&1; then
+    cat "$CONF"
+  else
+    default_config
+  fi
+}
+
+save_config() {
+  local json=$1 tmp
+  jq -e . >/dev/null <<<"$json" || die "refusing to write invalid config"
+  mkdir -p "$CONF_DIR"
+  tmp=$(mktemp "$CONF_DIR/.config.XXXXXX")
+  if ! jq . <<<"$json" >"$tmp" || ! chmod 0644 "$tmp" || ! mv -f "$tmp" "$CONF"; then
+    rm -f -- "$tmp"
+    die "could not save $CONF"
+  fi
+}
+
+ppd_profile() {
+  busctl --json=short get-property $PPD_DEST $PPD_PATH $PPD_DEST ActiveProfile 2>/dev/null |
+    jq -r '.data // empty' 2>/dev/null
+}
+
+mode_base() {
+  local m=$1
+  if [[ $m == custom ]]; then
+    load_config | jq -r '.custom.base // "performance"'
+  else
+    preset "$m" | cut -d' ' -f1
+  fi
+}
+
+power_source() {
+  case $(cat "$AC/online") in
+    0) echo battery ;;
+    1) echo ac ;;
+    *) return 1 ;;
+  esac
+}
+
+# Older installations have a single variant map. Keep it as the starting
+# point for both supplies until the user picks a variant on that supply.
+current_mode() {
+  local profile=$1 source=$2 cfg=$3 mode fallback
+  case $profile in
+    power-saver) fallback=silent ;;
+    balanced) fallback=balanced ;;
+    performance) fallback=turbo ;;
+    *) return 1 ;;
+  esac
+  mode=$(jq -r --arg s "$source" --arg p "$profile" \
+    '.sourceVariants[$s][$p] // .variant[$p] // empty' <<<"$cfg")
+  if [[ -n $mode && $(mode_base "$mode") == "$profile" ]]; then
+    echo "$mode"
+  else
+    echo "$fallback"
+  fi
+}
+
+attr_range() { echo "$(read_or "$ARM/$1/min_value" 0) $(read_or "$ARM/$1/max_value" 255)"; }
+
+clamp_attr() {
+  local name=$1 v=$2 lo hi
+  read -r lo hi < <(attr_range "$name")
+  (( v < lo )) && v=$lo
+  (( v > hi )) && v=$hi
+  echo "$v"
+}
+
+write_attr() {
+  local name=$1 v=$2
+  [[ -w $ARM/$name/current_value ]] || { log "attribute $name not available"; return 1; }
+  [[ $(<"$ARM/$name/current_value") == "$v" ]] && return 0
+  echo "$v" >"$ARM/$name/current_value" || { log "failed to write $name=$v"; return 1; }
+}
+
+apply_ppt() {
+  local pl1 pl2 pl3
+  pl1=$(clamp_attr ppt_pl1_spl "$1")
+  pl2=$(clamp_attr ppt_pl2_sppt "$2")
+  pl3=$(clamp_attr ppt_pl3_fppt "$3")
+  # Firmware expects SPL <= SPPT <= FPPT.
+  (( pl2 < pl1 )) && pl2=$(clamp_attr ppt_pl2_sppt "$pl1")
+  (( pl3 < pl2 )) && pl3=$(clamp_attr ppt_pl3_fppt "$pl2")
+  write_attr ppt_pl1_spl "$pl1" || return 1
+  write_attr ppt_pl2_sppt "$pl2" || return 1
+  write_attr ppt_pl3_fppt "$pl3"
+}
+
+# CPU boost is switched per cpufreq policy. The global switch stays on:
+# with it off, the kernel rejects per-policy writes (EINVAL), and
+# power-profiles-daemon's amd_pstate driver writes those on every profile
+# change, so every switch away from Eco would fail.
+set_boost() {
+  local f
+  # "-": leave boost to power-profiles-daemon (power-saver already turns it off).
+  [[ $1 == - ]] && return 0
+  [[ -w $BOOST && $(<"$BOOST") != 1 ]] && { echo 1 >"$BOOST" || return 1; }
+  for f in /sys/devices/system/cpu/cpufreq/policy*/boost; do
+    [[ -w $f ]] || { log "CPU boost unavailable at $f"; return 1; }
+    [[ $(<"$f") == "$1" ]] || { echo "$1" >"$f" || return 1; }
+  done
+}
+
+gpu_device() {
+  local dev
+  for dev in /sys/class/drm/card[0-9]*/device; do
+    [[ -f $dev/mem_info_vram_total ]] || continue
+    echo "$dev"
+    return 0
+  done
+  return 1
+}
+
+# amdgpu DPM level: "low" pins the lowest graphics clocks, "auto" lets them scale.
+set_gpu_level() {
+  local dev f
+  dev=$(gpu_device) || { log "GPU unavailable"; return 1; }
+  f="$dev/power_dpm_force_performance_level"
+  [[ -w $f ]] || { log "GPU level unavailable"; return 1; }
+  [[ $(<"$f") == "$1" ]] || echo "$1" >"$f" || return 1
+}
+
+# CPU frequency ceiling per policy, in kHz, or "max" for the hardware maximum.
+set_max_freq() {
+  local pol khz
+  for pol in /sys/devices/system/cpu/cpufreq/policy*; do
+    [[ -w $pol/scaling_max_freq ]] || { log "CPU ceiling unavailable at $pol"; return 1; }
+    khz=$1
+    [[ $khz == max ]] && khz=$(<"$pol/cpuinfo_max_freq")
+    [[ $(<"$pol/scaling_max_freq") == "$khz" ]] || { echo "$khz" >"$pol/scaling_max_freq" || return 1; }
+  done
+}
+
+# fan curve JSON: [[temp,percent] x8] (applied to both fans) or null for firmware auto
+apply_fan_curve() {
+  local curve=$1 hw n i t p
+  if ! hw=$(hwmon_by_name asus_custom_fan_curve); then
+    [[ $curve == null ]] && return 0
+    log "custom fan controls unavailable"
+    return 1
+  fi
+  for n in 1 2; do
+    if [[ ! -w $hw/pwm${n}_enable ]]; then
+      [[ $curve == null ]] && continue
+      log "custom fan $n unavailable"
+      return 1
+    fi
+    if [[ $curve == null || -z $curve ]]; then
+      # 3 = custom curve off and reload the factory curve points for the
+      # active profile (reads back as 2); plain 2 would leave our points behind.
+      if [[ $(<"$hw/pwm${n}_enable") == 1 ]]; then echo 3 >"$hw/pwm${n}_enable" || return 1; fi
+      continue
+    fi
+    for i in 0 1 2 3 4 5 6 7; do
+      t=$(jq -r ".[$i][0]" <<<"$curve")
+      p=$(jq -r ".[$i][1]" <<<"$curve")
+      echo "$t" >"$hw/pwm${n}_auto_point$((i + 1))_temp" || return 1
+      echo $(( p * 255 / 100 )) >"$hw/pwm${n}_auto_point$((i + 1))_pwm" || return 1
+    done
+    echo 1 >"$hw/pwm${n}_enable" || return 1
+  done
+}
+
+validate_curve() {
+  jq -e '
+    type == "array" and length == 8 and
+    all(.[]; type == "array" and length == 2 and
+        (.[0] | type == "number" and . >= 20 and . <= 100) and
+        (.[1] | type == "number" and . >= 0 and . <= 100)) and
+    ([range(1;8) as $i | (.[$i][0] > .[$i-1][0]) and (.[$i][1] >= .[$i-1][1])] | all)
+  ' >/dev/null 2>&1 <<<"$1"
+}
+
+set_charge_limit() {
+  local v=$1 file=$BAT/charge_control_end_threshold
+  [[ -w $file ]] || { log "battery charge threshold unavailable"; return 1; }
+  [[ $(<"$file") == "$v" ]] || echo "$v" >"$file" || return 1
+  [[ $(<"$file") == "$v" ]] || { log "battery rejected charge threshold $v"; return 1; }
+}
+
+apply_preferences() {
+  local cfg=$1 v name
+  v=$(jq -r '.chargeLimit // empty' <<<"$cfg") || return 1
+  if [[ -n $v ]]; then set_charge_limit "$v" || return 1; fi
+  # Leave firmware defaults alone until the user explicitly chooses a value.
+  for name in panel_overdrive boot_sound; do
+    v=$(jq -r --arg name "$name" '.firmware[$name] // empty' <<<"$cfg") || return 1
+    if [[ -n $v ]]; then write_attr "$name" "$v" || return 1; fi
+  done
+}
+
+apply_tuning() {
+  local mode=$1 cfg=$2 base pl1 pl2 pl3 boost curve gpu maxf
+  if [[ $mode == custom ]]; then
+    base=$(jq -r '.custom.base' <<<"$cfg")
+    pl1=$(jq -r '.custom.pl1' <<<"$cfg"); pl2=$(jq -r '.custom.pl2' <<<"$cfg"); pl3=$(jq -r '.custom.pl3' <<<"$cfg")
+    boost=1 gpu=auto maxf=max
+    curve=$(jq -c '.custom.fanCurve' <<<"$cfg")
+  else
+    read -r base pl1 pl2 pl3 boost gpu maxf < <(preset "$mode")
+    curve=null
+  fi
+  # The EC re-applies its own limits right after a profile change; let it
+  # settle so our values land last.
+  sleep 0.4
+  apply_ppt "$pl1" "$pl2" "$pl3" || return 1
+  set_boost "$boost" || return 1
+  # After boost: toggling boost makes the kernel recompute scaling_max_freq.
+  set_max_freq "$maxf" || return 1
+  set_gpu_level "$gpu" || return 1
+  apply_fan_curve "$curve" || return 1
+  apply_preferences "$cfg" || return 1
+  log "applied $mode (base $base, PPT $pl1/$pl2/$pl3 W, boost $boost, GPU $gpu, CPU max $maxf)"
+}
+
+apply_current() {
+  local profile source cfg mode
+  if ! profile=$(ppd_profile) || ! source=$(power_source); then
+    log "cannot read active power profile or supply"
+    return 1
+  fi
+  cfg=$(load_config)
+  mode=$(current_mode "$profile" "$source" "$cfg") || return 1
+  apply_tuning "$mode" "$cfg"
+}
+
+with_lock() { exec 9>"$LOCK"; flock -w 10 9 || die "busy"; "$@"; }
+
+gtt_pages() {
+  awk '!/^[[:space:]]*#/ {
+    gsub(/"/, " ")
+    for (i = 1; i <= NF; i++) if ($i ~ /^ttm[.]pages_limit=[0-9]+$/) pages = substr($i, 17)
+  } END { print pages }' "$1" 2>/dev/null
+}
+
+cmd_status() {
+  local arm_json fans_json curve_json hw fanhw cfg mode profile k10 gpu gpuhw
+  local source
+  cfg=$(load_config)
+  profile=$(ppd_profile) || profile=""
+  source=$(power_source) || source=""
+  # Battery and thermal telemetry remain readable while PPD is unavailable.
+  mode=$(current_mode "$profile" "$source" "$cfg") || mode=""
+
+  arm_json=$(for a in ppt_pl1_spl ppt_pl2_sppt ppt_pl3_fppt panel_overdrive boot_sound charge_mode; do
+    [[ -d $ARM/$a ]] || continue
+    jq -nc --arg n "$a" --arg c "$(read_or "$ARM/$a/current_value" "")" \
+      --arg lo "$(read_or "$ARM/$a/min_value" "")" --arg hi "$(read_or "$ARM/$a/max_value" "")" \
+      '{($n): {value: ($c|tonumber? // null), min: ($lo|tonumber? // null), max: ($hi|tonumber? // null)}}'
+  done | jq -sc 'add // {}')
+
+  fanhw=$(hwmon_by_name asus) || fanhw=""
+  fans_json=$(jq -nc --arg c "$(read_or "$fanhw/fan1_input" "")" --arg g "$(read_or "$fanhw/fan2_input" "")" \
+    '{cpu: ($c|tonumber? // null), gpu: ($g|tonumber? // null)}')
+
+  hw=$(hwmon_by_name asus_custom_fan_curve) || hw=""
+  curve_json=null
+  if [[ -n $hw ]]; then
+    curve_json=$(for i in 1 2 3 4 5 6 7 8; do
+      echo "$(read_or "$hw/pwm1_auto_point${i}_temp" 0) $(read_or "$hw/pwm1_auto_point${i}_pwm" 0)"
+    done | jq -Rsc 'split("\n") | map(select(length>0) | split(" ") | map(tonumber)) | map([.[0], ((.[1]*100/255)|round)])')
+    curve_json=$(jq -nc --argjson pts "$curve_json" --arg e "$(read_or "$hw/pwm1_enable" 2)" '{points: $pts, custom: ($e=="1")}')
+  fi
+
+  k10=$(hwmon_by_name k10temp) && k10=$(read_or "$k10/temp1_input" "") || k10=""
+  gpuhw=$(hwmon_by_name amdgpu) || gpuhw=""
+  gpu=$(read_or "$gpuhw/temp1_input" "")
+  local gpu_power; gpu_power=$(read_or "$gpuhw/power1_average" "")
+  [[ -n $gpu_power ]] || gpu_power=$(read_or "$gpuhw/power1_input" "")
+
+  local dev vram_total vram_used gtt_total gtt_used
+  dev=$(gpu_device) || dev=""
+  vram_total=$(read_or "$dev/mem_info_vram_total" ""); vram_used=$(read_or "$dev/mem_info_vram_used" "")
+  gtt_total=$(read_or "$dev/mem_info_gtt_total" ""); gtt_used=$(read_or "$dev/mem_info_gtt_used" "")
+  local mem_total gtt_cfg gtt_override
+  mem_total=$(awk '/MemTotal/ {print $2*1024}' /proc/meminfo)
+  # Omarchy supplies the default in an earlier Limine drop-in. The last
+  # explicit limit wins both there and on a command line with an override.
+  gtt_override=$(gtt_pages "$GTT_DROPIN")
+  gtt_cfg=${gtt_override:-$(gtt_pages "${GTT_DROPIN%/*}/amd-gpu-memory.conf")}
+
+  jq -nc \
+    --arg mode "$mode" --arg profile "$profile" \
+    --argjson cfg "$cfg" --argjson arm "$arm_json" --argjson fans "$fans_json" --argjson curve "$curve_json" \
+    --arg cpuTemp "$k10" --arg gpuTemp "$gpu" --arg gpuPower "$gpu_power" \
+    --arg batPower "$(read_or "$BAT/power_now" "")" --arg batCap "$(read_or "$BAT/capacity" "")" \
+    --arg batStatus "$(read_or "$BAT/status" "")" --arg limit "$(read_or "$BAT/charge_control_end_threshold" "")" \
+    --arg ac "$(read_or "$AC/online" "")" --arg boost "$(read_or /sys/devices/system/cpu/cpufreq/policy0/boost "")" \
+    --arg gpuLevel "$(read_or "$dev/power_dpm_force_performance_level" "")" \
+    --arg cpuMax "$(read_or /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq "")" \
+    --arg epp "$(read_or /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference "")" \
+    --arg vt "$vram_total" --arg vu "$vram_used" --arg gt "$gtt_total" --arg gu "$gtt_used" \
+    --arg mt "$mem_total" --arg gc "$gtt_cfg" \
+    --arg cmdlineGtt "$(gtt_pages /proc/cmdline)" \
+    '
+    def num: tonumber? // null;
+    {
+      mode: $mode, profile: $profile, modes: ["ecoplus","eco","silent","balanced","turbo","custom"],
+      custom: $cfg.custom, chargeLimitSetting: $cfg.chargeLimit,
+      armoury: $arm, fans: $fans, fanCurve: $curve,
+      cpuTemp: (($cpuTemp|num) as $t | if $t then $t/1000 else null end),
+      gpuTemp: (($gpuTemp|num) as $t | if $t then $t/1000 else null end),
+      gpuPower: (($gpuPower|num) as $p | if $p then $p/1000000 else null end),
+      batteryPower: (($batPower|num) as $p | if $p then $p/1000000 else null end),
+      batteryCapacity: ($batCap|num), batteryStatus: $batStatus,
+      chargeLimit: ($limit|num), onAc: ($ac == "1"),
+      cpuBoost: ($boost == "1"), epp: $epp, gpuLevel: $gpuLevel,
+      cpuMaxMHz: (($cpuMax|num) as $f | if $f then ($f/1000|round) else null end),
+      memory: {
+        vramTotal: ($vt|num), vramUsed: ($vu|num), gttTotal: ($gt|num), gttUsed: ($gu|num),
+        systemTotal: ($mt|num),
+        gttConfiguredPages: ($gc|num), gttBootPages: ($cmdlineGtt|num),
+        rebootPending: (($gc|num) != ($cmdlineGtt|num))
+      }
+    }'
+}
+
+# Commit the custom settings and the variant together once PPD accepts the base.
+select_mode() {
+  local m=$1 base=$2 source=$3 cfg=$4 profile
+  profile=$(ppd_profile) && [[ -n $profile ]] || die "power profile unavailable"
+  cfg=$(jq --arg s "$source" --arg b "$base" --arg m "$m" '.sourceVariants[$s][$b] = $m' <<<"$cfg") || return 1
+  if [[ $profile != "$base" ]]; then
+    busctl set-property "$PPD_DEST" "$PPD_PATH" "$PPD_DEST" ActiveProfile s "$base" || die "could not switch to $base"
+  fi
+  # Keep the old preferences available to the watcher and to recovery until
+  # hardware accepts the new tuning. The caller holds the hardware lock.
+  if [[ $(power_source) == "$source" && $(ppd_profile) == "$base" ]] &&
+     apply_tuning "$m" "$cfg" &&
+     [[ $(power_source) == "$source" && $(ppd_profile) == "$base" ]] &&
+     (save_config "$cfg"); then
+    echo "$base"
+    return 0
+  fi
+
+  # A power event may have selected another profile while the EC was settling.
+  if [[ $profile != "$base" && $(power_source) == "$source" && $(ppd_profile) == "$base" ]]; then
+    busctl set-property "$PPD_DEST" "$PPD_PATH" "$PPD_DEST" ActiveProfile s "$profile" ||
+      log "could not restore the previous base profile $profile"
+  fi
+  apply_current || log "could not fully restore hardware tuning"
+  die "could not apply $m; previous preferences retained"
+}
+
+cmd_mode() {
+  local m=${1:-} base source
+  base=$(mode_base "$m") && [[ -n $base ]] || die "unknown mode '$m'"
+  source=$(power_source) || die "power supply unavailable"
+  select_mode "$m" "$base" "$source" "$(load_config)"
+}
+
+cmd_custom() {
+  local base=$1 pl1=$2 pl2=$3 pl3=$4
+  [[ $base == power-saver || $base == balanced || $base == performance ]] || die "bad base profile"
+  if ! is_int "$pl1" || ! is_int "$pl2" || ! is_int "$pl3"; then
+    die "PPT values must be decimal integers"
+  fi
+  pl1=$(clamp_attr ppt_pl1_spl "$pl1"); pl2=$(clamp_attr ppt_pl2_sppt "$pl2"); pl3=$(clamp_attr ppt_pl3_fppt "$pl3")
+  (( pl2 < pl1 )) && pl2=$pl1
+  (( pl3 < pl2 )) && pl3=$pl2
+  local cfg profile source previous
+  cfg=$(load_config)
+  profile=$(ppd_profile) && source=$(power_source) && previous=$(current_mode "$profile" "$source" "$cfg") || return 1
+  cfg=$(jq --arg b "$base" --argjson a "$pl1" --argjson c "$pl2" --argjson d "$pl3" \
+    '.custom.base = $b | .custom.pl1 = $a | .custom.pl2 = $c | .custom.pl3 = $d' <<<"$cfg")
+  if [[ $previous == custom ]]; then
+    select_mode custom "$base" "$source" "$cfg"
+  else
+    save_config "$cfg"
+  fi
+}
+
+cmd_fan_curve() {
+  local spec=${1:-}
+  local curve
+  if [[ $spec == auto ]]; then
+    curve=null
+  else
+    # "t:p,t:p,..." (8 points, temps °C, speeds %)
+    [[ $spec =~ ^([0-9]{1,3}:[0-9]{1,3},){7}[0-9]{1,3}:[0-9]{1,3}$ ]] || die "curve must be 8 points t:p,..."
+    curve=$(tr ',' '\n' <<<"$spec" | jq -Rsc 'split("\n") | map(select(length>0) | split(":") | map(tonumber))')
+    validate_curve "$curve" || die "curve must have rising temps (20-100°C) and non-decreasing speeds (0-100%)"
+  fi
+  local cfg; cfg=$(load_config | jq --argjson c "$curve" '.custom.fanCurve = $c')
+  local profile source base
+  profile=$(ppd_profile) && source=$(power_source) || return 1
+  if [[ $(current_mode "$profile" "$source" "$cfg") == custom ]]; then
+    base=$(jq -r '.custom.base' <<<"$cfg")
+    select_mode custom "$base" "$source" "$cfg"
+  else
+    save_config "$cfg"
+  fi
+}
+
+cmd_charge_limit() {
+  local v=${1:-} old cfg
+  is_int "$v" || die "charge limit must be 20-100"
+  (( v >= 20 && v <= 100 )) || die "charge limit must be 20-100"
+  old=$(cat "$BAT/charge_control_end_threshold") || return 1
+  cfg=$(load_config | jq --argjson v "$v" '.chargeLimit = $v') || return 1
+  set_charge_limit "$v" || return 1
+  if ! (save_config "$cfg"); then
+    set_charge_limit "$old" || log "could not restore previous charge limit"
+    return 1
+  fi
+}
+
+cmd_toggle_attr() {
+  local name=$1 v=${2:-} old cfg
+  [[ $v == 0 || $v == 1 ]] || die "value must be 0 or 1"
+  old=$(cat "$ARM/$name/current_value") || return 1
+  cfg=$(load_config | jq --arg n "$name" --argjson v "$v" '.firmware[$n] = $v') || return 1
+  write_attr "$name" "$v" || return 1
+  if ! (save_config "$cfg"); then
+    write_attr "$name" "$old" || log "could not restore $name"
+    return 1
+  fi
+}
+
+# GPU shared memory pool. Takes GiB or "default". Rebuilds the boot entry.
+cmd_gtt() (
+  set -e
+  local v=${1:-} mem_gib max staging
+  mem_gib=$(awk '/MemTotal/ {printf "%d", $2/1048576}' /proc/meminfo)
+  max=$(( mem_gib - 4 ))
+  if [[ $v != default ]]; then
+    if ! is_int "$v" || (( v < 4 || v > max )); then
+      die "GTT must be 4-$max GiB (system RAM minus 4 GiB)"
+    fi
+  fi
+  command -v limine-mkinitcpio >/dev/null || die "limine-mkinitcpio not found"
+  staging=$(mktemp -d "${GTT_DROPIN%/*}/.zhelper-gtt.XXXXXX")
+  trap 'rm -rf -- "$staging"' EXIT
+  if [[ -e $GTT_DROPIN ]]; then cp -p -- "$GTT_DROPIN" "$staging/previous"; fi
+
+  # The builder reads this exact filename. Restore the previous drop-in on
+  # any failure or interruption after replacement, including a reset to default.
+  # Invoked by the EXIT trap below.
+  # shellcheck disable=SC2329
+  rollback_gtt() {
+    trap - EXIT
+    if [[ -e $staging/previous ]]; then
+      mv -f -- "$staging/previous" "$GTT_DROPIN" || die "restore the previous drop-in from $staging/previous"
+    else
+      rm -f -- "$GTT_DROPIN" || die "could not remove failed drop-in $GTT_DROPIN"
+    fi
+    rm -rf -- "$staging"
+    log "previous GTT configuration restored"
+    limine-mkinitcpio || log "recovery rebuild failed; inspect the boot entries before rebooting"
+    exit 1
+  }
+
+  if [[ $v != default ]]; then
+    printf '# Managed by zhelper: GPU shared memory (GTT) pool = %s GiB\nKERNEL_CMDLINE[default]+=" ttm.pages_limit=%s"\n' \
+      "$v" "$(( v * 262144 ))" >"$staging/new"
+  fi
+  trap 'rollback_gtt' EXIT
+  trap 'exit 1' HUP INT TERM
+  if [[ $v == default ]]; then
+    rm -f -- "$GTT_DROPIN"
+  else
+    mv -f -- "$staging/new" "$GTT_DROPIN"
+  fi
+  limine-mkinitcpio
+  trap - EXIT HUP INT TERM
+  rm -rf -- "$staging"
+  echo "reboot required"
+)
+
+cmd_watch() {
+  # gdbus reports the initial owner after subscribing. Reconcile there and
+  # on later owner changes so a daemon restart or a change during startup
+  # cannot fall between an initial read and installing the signal handler.
+  local line
+  while IFS= read -r line; do
+    case $line in
+      *"is owned by"*|*ActiveProfile*) ( with_lock apply_current ) || return 1 ;;
+    esac
+  done < <(gdbus monitor --system --dest "$PPD_DEST" --object-path "$PPD_PATH")
+  return 1  # A closed monitor must be restarted by systemd.
+}
+
+usage() {
+  cat <<EOF
+Usage: zhelper <command>
+  status                       JSON snapshot (no root needed)
+  mode <${MODES[*]// /|}>      select a performance mode
+  custom <base> <pl1> <pl2> <pl3>  set custom mode PPT (W); base = power-saver|balanced|performance
+  fan-curve <auto|t:p,...x8>   custom mode fan curve (°C:% x8)
+  charge-limit <20-100>        battery charge limit (persists)
+  panel-overdrive <0|1>        display overdrive
+  boot-sound <0|1>             POST boot sound
+  gtt <GiB|default>            GPU shared memory pool (needs reboot)
+  apply [--delay N]            re-apply tuning for the active profile
+  watch                        daemon: apply on profile changes
+EOF
+}
+
+cmd=${1:-}; shift || true
+case $cmd in
+  status) cmd_status ;;
+  mode) need_root; with_lock cmd_mode "$@" ;;
+  custom) need_root; (( $# == 4 )) || die "custom <base> <pl1> <pl2> <pl3>"; with_lock cmd_custom "$@" ;;
+  fan-curve) need_root; with_lock cmd_fan_curve "$@" ;;
+  charge-limit) need_root; with_lock cmd_charge_limit "$@" ;;
+  panel-overdrive) need_root; with_lock cmd_toggle_attr panel_overdrive "$@" ;;
+  boot-sound) need_root; with_lock cmd_toggle_attr boot_sound "$@" ;;
+  gtt) need_root; with_lock cmd_gtt "$@" ;;
+  apply)
+    need_root
+    [[ ${1:-} == --delay && ${2:-} =~ ^[0-9]+$ ]] && sleep "$2"
+    with_lock apply_current ;;
+  watch) need_root; cmd_watch ;;
+  ""|-h|--help|help) usage ;;
+  *) usage >&2; exit 1 ;;
+esac

@@ -1,0 +1,74 @@
+#!/bin/bash
+# Route the Flow Z13 speaker EQ around the headphone jack.
+#
+# On the Z13 the speakers and the headphone jack are two ports of one ALSA sink
+# (analog-stereo), unlike the dedicated speaker sinks Omarchy's tunings front.
+# So when the active port switches to headphones, route apps straight to the
+# physical sink (untuned); when it switches back to the speakers, route them
+# through the tuning again. Other outputs (Bluetooth, HDMI, USB) are separate
+# sinks and are never touched.
+
+set -uo pipefail
+export LC_ALL=C
+
+TUNING=omarchy_speaker_tuning
+PATTERN='^alsa_output.*analog-stereo$'
+
+phys_sink() { pactl list sinks short 2>/dev/null | awk -v p="$PATTERN" '$2 ~ p {print $2; exit}'; }
+
+active_port() {
+  pactl list sinks 2>/dev/null | awk -v s="$1" '
+    /^[[:space:]]*Name: / {cur = $2}
+    cur == s && /Active Port:/ {print $3; exit}'
+}
+
+tuning_present() { pactl list sinks short 2>/dev/null | awk '{print $2}' | grep -qx "$TUNING"; }
+
+# App streams currently on sink $1 (index), skipping filter outputs, which carry
+# no application.name.
+apps_on() {
+  local idx=$1
+  pactl list sink-inputs 2>/dev/null | awk -v want="$idx" '
+    /^Sink Input #/ {id = substr($3, 2); sink = ""; app = 0}
+    /^[[:space:]]*Sink: / {sink = $2}
+    /application\.name = / {if (sink == want) print id}'
+}
+
+sink_index() { pactl list sinks short 2>/dev/null | awk -v n="$1" '$2 == n {print $1; exit}'; }
+
+move_all() {
+  local from=$1 to=$2 idx id
+  idx=$(sink_index "$from"); [[ -n $idx ]] || return 0
+  for id in $(apps_on "$idx"); do pactl move-sink-input "$id" "$to" 2>/dev/null || true; done
+}
+
+reconcile() {
+  local phys port def
+  phys=$(phys_sink); [[ -n $phys ]] || return 0
+  tuning_present || return 0
+  port=$(active_port "$phys")
+  def=$(pactl get-default-sink 2>/dev/null)
+  case $port in
+    *speaker*)
+      if [[ $def == "$phys" ]]; then
+        pactl set-default-sink "$TUNING"
+        move_all "$phys" "$TUNING"
+      fi ;;
+    *)
+      if [[ $def == "$TUNING" ]]; then
+        pactl set-default-sink "$phys"
+        move_all "$TUNING" "$phys"
+      fi ;;
+  esac
+}
+
+reconcile
+# Port switches arrive as sink change events; default changes as server events.
+pactl subscribe 2>/dev/null | while read -r line; do
+  case $line in
+    *"on sink "*|*"on server"*)
+      # Coalesce bursts of events.
+      while read -r -t 0.3 _; do :; done
+      reconcile ;;
+  esac
+done

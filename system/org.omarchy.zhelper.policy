@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>MAXART</vendor>
+  <vendor_url>https://github.com/maxart/zhelper</vendor_url>
+
+  <!-- Match only the hardware controls used by the panel. -->
+  <action id="org.omarchy.zhelper.mode">
+    <description>Change the Flow Z13 performance mode</description>
+    <message>Authentication is required to change the Flow Z13 performance mode</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/zhelper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">mode</annotate>
+  </action>
+  <action id="org.omarchy.zhelper.custom">
+    <description>Change the Flow Z13 custom power limits</description>
+    <message>Authentication is required to change the Flow Z13 custom power limits</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/zhelper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">custom</annotate>
+  </action>
+  <action id="org.omarchy.zhelper.fan-curve">
+    <description>Change the Flow Z13 fan curve</description>
+    <message>Authentication is required to change the Flow Z13 fan curve</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/zhelper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">fan-curve</annotate>
+  </action>
+  <action id="org.omarchy.zhelper.charge-limit">
+    <description>Change the Flow Z13 charge limit</description>
+    <message>Authentication is required to change the Flow Z13 charge limit</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/zhelper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">charge-limit</annotate>
+  </action>
+  <action id="org.omarchy.zhelper.panel-overdrive">
+    <description>Change the Flow Z13 panel overdrive</description>
+    <message>Authentication is required to change the Flow Z13 panel overdrive</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/zhelper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">panel-overdrive</annotate>
+  </action>
+  <action id="org.omarchy.zhelper.boot-sound">
+    <description>Change the Flow Z13 boot sound</description>
+    <message>Authentication is required to change the Flow Z13 boot sound</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/bin/zhelper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">boot-sound</annotate>
+  </action>
+</policyconfig>

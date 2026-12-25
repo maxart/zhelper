@@ -1,0 +1,230 @@
+#!/bin/bash
+# zhelper-audio — PipeWire speaker tuning for the ROG Flow Z13.
+#
+#   zhelper-audio status            JSON: installed, active, preset, presets
+#   zhelper-audio on [preset]       install/enable the tuning
+#   zhelper-audio off               remove it (speakers play untuned)
+#   zhelper-audio preset <name>     select dynamic, movie, music, game or voice
+#   zhelper-audio boost <0|3|6|9>   dB of gain ahead of the limiter
+#
+# Uses Omarchy's own speaker-tuning slots (omarchy-speaker-tuning.service, node
+# omarchy_speaker_tuning), so `omarchy audio tuning status|off` see it too.
+
+set -uo pipefail
+export LC_ALL=C
+
+DATA=${ZHELPER_AUDIO_DATA:-/usr/local/share/zhelper/audio}
+OMARCHY_PATH=${OMARCHY_PATH:-/usr/share/omarchy}
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}
+state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/zhelper
+state=$state_dir/audio-preset
+boost_state=$state_dir/audio-boost
+host_config="$cfg/pipewire/omarchy-speaker-tuning.conf"
+fragment="$cfg/pipewire/omarchy-speaker-tuning.conf.d/90-tuning.conf"
+unit_name=omarchy-speaker-tuning.service
+unit="$cfg/systemd/user/$unit_name"
+route_name=zhelper-speaker-route.service
+route_unit="$cfg/systemd/user/$route_name"
+SINK=omarchy_speaker_tuning
+PATTERN='^alsa_output.*analog-stereo$'
+PRESETS=(dynamic movie music game voice)
+
+die() { echo "zhelper-audio: $*" >&2; exit 1; }
+
+valid_preset() {
+  local preset
+  for preset in "${PRESETS[@]}"; do
+    [[ $1 == "$preset" ]] && return 0
+  done
+  return 1
+}
+current_preset() {
+  local p; p=$(cat "$state" 2>/dev/null)
+  valid_preset "$p" && echo "$p" || echo dynamic
+}
+current_boost() {
+  local b; b=$(cat "$boost_state" 2>/dev/null)
+  case $b in 0|3|6|9) echo "$b" ;; *) echo 0 ;; esac
+}
+# Combine the preset gain and the selected boost before limiting.
+g_in_for() {
+  jq -er --arg p "$1" --argjson b "$2" '.presets[$p].g_in * pow(10; $b / 20) * 10000 | round / 10000' "$DATA/presets.json"
+}
+
+phys_sink() { pactl list sinks short 2>/dev/null | awk -v p="$PATTERN" '$2 ~ p {print $2; exit}'; }
+sink_present() { pactl list sinks short 2>/dev/null | awk '{print $2}' | grep -qx "$SINK"; }
+installed() {
+  [[ -f $fragment && ! -L $fragment ]] &&
+    grep -qE '^# ASUS ROG Flow Z13 \((2025, )?GZ302\) speaker tuning' "$fragment" &&
+    grep -qE '^# Generated .*build_tuning\.py' "$fragment"
+}
+node_id() {
+  pw-cli ls Node 2>/dev/null | awk -v n="\"$SINK\"" '/^\tid /{id=$2+0} $1=="node.name" && $3==n {print id; exit}'
+}
+
+render() { # preset -> rendered conf on stdout
+  local speaker gain
+  gain=$(g_in_for "$1" "$2") || return 1
+  speaker=$(phys_sink)
+  [[ -n $speaker ]] || die "no speaker sink matching $PATTERN"
+  sed -e "s|@SPEAKER_SINK@|$speaker|g" \
+      -e "s|\"g_in\"  = [0-9.]*|\"g_in\"  = ${gain}|" "$DATA/$1.conf"
+}
+
+# Set every control of a preset on the running node in one call.
+live_apply() {
+  local id params gain
+  gain=$(g_in_for "$1" "$2") || return 1
+  id=$(node_id); [[ -n $id ]] || return 1
+  params=$(jq -r --arg p "$1" '
+    .presets[$p] as $x
+    | [ (["l","r"][] as $side
+         | $x.sections | to_entries[]
+         | "\"eq\(.key)_\($side):Freq\" \(.value.f)", "\"eq\(.key)_\($side):Q\" \(.value.q)",
+           (if .value.type != "highpass" then "\"eq\(.key)_\($side):Gain\" \(.value.g)" else empty end)),
+        "\"limiter:g_in\" \($gin)" ] | join(" ")' --argjson gin "$gain" "$DATA/presets.json") || return 1
+  pw-cli s "$id" Props "{ params = [ $params ] }" >/dev/null
+}
+
+cmd_status() {
+  local active=false inst=false
+  installed && inst=true
+  sink_present && active=true
+  jq -nc --arg p "$(current_preset)" --argjson i "$inst" --argjson a "$active" --argjson b "$(current_boost)" \
+    --argjson ps "$(printf '%s\n' "${PRESETS[@]}" | jq -R . | jq -sc .)" \
+    '{installed: $i, active: $a, preset: $p, presets: $ps, boost: $b}'
+}
+
+# Only replace the live fragment after the complete preset has rendered.
+install_fragment() (
+  set -e
+  local tmp
+  mkdir -p "${fragment%/*}"
+  tmp=$(mktemp "${fragment%/*}/.zhelper-render.XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  render "$1" "$2" >"$tmp" || exit 1
+  [[ -s $tmp ]] || die "empty tuning for $1"
+  chmod 0644 "$tmp"
+  mv -f -- "$tmp" "$fragment"
+)
+
+wait_for_sink() {
+  for _ in {1..40}; do sink_present && return 0; sleep 0.25; done
+  return 1
+}
+
+change_setting() (
+  set -e
+  local file=$1 value=$2 preset=$3 boost=$4 staging
+  staging=$(mktemp -d "$state_dir/.audio-change.XXXXXX")
+  trap 'rm -rf -- "$staging"' EXIT
+  printf '%s\n' "$value" >"$staging/setting"
+  if installed; then
+    cp -p -- "$fragment" "$staging/previous"
+    install_fragment "$preset" "$boost"
+    # A running graph accepts the controls directly; a newly started one
+    # loads the rendered file. Recover the old graph if either path fails.
+    if ! live_apply "$preset" "$boost" && ! { systemctl --user restart "$unit_name" && wait_for_sink; }; then
+      install -m644 "$staging/previous" "$fragment" || die "could not restore speaker tuning"
+      systemctl --user restart "$unit_name" || die "could not restart previous speaker tuning"
+      die "could not activate speaker tuning"
+    fi
+  fi
+  if ! mv -f -- "$staging/setting" "$file"; then
+    if [[ -e $staging/previous ]]; then
+      install -m644 "$staging/previous" "$fragment"
+      systemctl --user restart "$unit_name"
+    fi
+    die "could not save audio preference"
+  fi
+)
+
+cmd_preset() {
+  local p=${1:-}
+  valid_preset "$p" || die "unknown preset '$p' (${PRESETS[*]})"
+  change_setting "$state" "$p" "$p" "$(current_boost)"
+}
+
+cmd_boost() {
+  local b=${1:-}
+  case $b in 0|3|6|9) ;; *) die "boost must be 0, 3, 6 or 9 dB" ;; esac
+  change_setting "$boost_state" "$b" "$(current_preset)" "$b"
+}
+
+cmd_on() {
+  local p=${1:-$(current_preset)}
+  valid_preset "$p" || die "unknown preset '$p'"
+  grep -q GZ302 /sys/class/dmi/id/product_name || die "not a Flow Z13 GZ302"
+  [[ -r /usr/lib/lv2/lsp-plugins.lv2/limiter_stereo.ttl ]] || die "lsp-plugins-lv2 is required"
+  [[ -r $DATA/presets.json ]] || die "tuning data missing in $DATA (run the zhelper installer)"
+  if [[ -e $fragment || -L $fragment ]] && ! installed; then
+    die "another speaker tuning is installed. Disable it first."
+  fi
+  install_fragment "$p" "$(current_boost)" || return 1
+  install -Dm644 "$OMARCHY_PATH/default/audio/filter-chain-host.conf" "$host_config" || return 1
+  install -Dm644 "$OMARCHY_PATH/default/systemd/user/$unit_name" "$unit" || return 1
+  cat >"$route_unit" <<'EOF' || return 1
+[Unit]
+Description=zhelper: keep the speaker tuning on the speakers (bypass for headphones)
+After=omarchy-speaker-tuning.service
+PartOf=omarchy-speaker-tuning.service
+
+[Service]
+ExecStart=/usr/local/bin/zhelper-speaker-route
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=omarchy-speaker-tuning.service
+EOF
+  if ! systemctl --user daemon-reload ||
+     ! systemctl --user --quiet enable "$unit_name" "$route_name" ||
+     ! systemctl --user restart "$unit_name" ||
+     ! wait_for_sink ||
+     ! systemctl --user restart "$route_name"; then
+    cmd_off >/dev/null || die "could not start or clean up speaker tuning"
+    die "could not start speaker tuning"
+  fi
+  printf '%s\n' "$p" >"$state" || return 1
+  echo "Speaker tuning on ($p)"
+}
+
+cmd_off() {
+  local phys was_default tidx ids
+  if [[ -f $route_unit ]]; then
+    systemctl --user --quiet disable --now "$route_name" || return 1
+    rm -f "$route_unit" || return 1
+    systemctl --user daemon-reload || return 1
+  fi
+  # Omarchy uses this same slot for its own tunings. Only remove ours.
+  installed || return 0
+  phys=$(phys_sink)
+  [[ $(pactl get-default-sink 2>/dev/null) == "$SINK" ]] && was_default=1
+  tidx=$(pactl list sinks short 2>/dev/null | awk -v s="$SINK" '$2 == s {print $1}')
+  ids=$([[ -n $tidx ]] && pactl list sink-inputs short | awk -v t="$tidx" '$2 == t {print $1}')
+  omarchy-audio-tuning off >/dev/null || return 1
+  # Omarchy's off only re-points the default when a shipped tuning matches;
+  # put the tuning's own streams back on the speakers. Other outputs untouched.
+  if [[ -n $phys ]]; then
+    [[ -n ${was_default:-} ]] && pactl set-default-sink "$phys"
+    for id in $ids; do pactl move-sink-input "$id" "$phys" 2>/dev/null; done
+  fi
+  echo "Speaker tuning off"
+}
+
+case ${1:-status} in
+  on|off|preset|boost)
+    mkdir -p "$state_dir" || die "could not create audio state directory"
+    exec 9>"$state_dir/audio.lock" || die "could not open audio lock"
+    flock -w 30 9 || die "could not lock audio settings"
+    ;;
+esac
+
+case ${1:-status} in
+  status) cmd_status ;;
+  on) shift; cmd_on "$@" ;;
+  off) cmd_off ;;
+  preset) shift; cmd_preset "$@" ;;
+  boost) shift; cmd_boost "$@" ;;
+  *) sed -n '4,8p' "$0" | sed 's/^# //' >&2; exit 1 ;;
+esac

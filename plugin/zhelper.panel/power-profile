@@ -1,0 +1,36 @@
+#!/bin/bash
+# Run as the desktop user. Omarchy owns the per-supply base profile; the
+# privileged helper owns the corresponding Z13 variant and hardware settings.
+set -eu
+case $(cat /sys/class/power_supply/AC0/online) in
+  0) source=battery ;;
+  1) source=ac ;;
+  *) echo "Cannot determine the power supply" >&2; exit 1 ;;
+esac
+
+case ${1:-} in
+  restore)
+    dir=${OMARCHY_POWERPROFILES_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/powerprofiles}
+    [[ -s $dir/$source ]] || exit 0
+    saved=$(<"$dir/$source")
+    case $saved in power-saver|balanced|performance) ;; *) exit 0 ;; esac
+    active=$(busctl --json=short get-property net.hadess.PowerProfiles /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile)
+    [[ $(jq -er '.data' <<<"$active") == "$saved" ]] && exit 0
+    exec omarchy-powerprofiles-set "$source"
+    ;;
+  mode)
+    base=$(pkexec /usr/local/bin/zhelper "$@")
+    ;;
+  custom)
+    pkexec /usr/local/bin/zhelper "$@"
+    base=$2
+    ;;
+  *) exit 1 ;;
+esac
+
+# A charger change during the hardware update triggers its own Omarchy restore.
+# Never remember a selection under a different supply than the one we sampled.
+case "$source:$(cat /sys/class/power_supply/AC0/online)" in
+  ac:1|battery:0) exec omarchy-powerprofiles-set "$source" "$base" ;;
+  *) echo "Power supply changed during mode selection" >&2; exit 1 ;;
+esac

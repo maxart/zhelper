@@ -1,0 +1,7 @@
+# Re-apply PPT/fan tuning when the charger is plugged or unplugged; the EC
+# resets power limits on power-source changes.
+SUBSYSTEM=="power_supply", KERNEL=="AC0", ACTION=="change", RUN+="/usr/bin/systemctl --no-block start zhelper-apply.service"
+
+# Pair the detachable keyboard and touchpad for disable-while-typing.
+# Some GZ302 systems miss Omarchy's touchpad rule during device detection.
+SUBSYSTEM=="input", ACTION=="add|change", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", ATTRS{idVendor}=="0b05", ATTRS{idProduct}=="1a30", ENV{ID_INPUT_TOUCHPAD_INTEGRATION}="internal"

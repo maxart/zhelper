@@ -1,0 +1,10 @@
+.local/
+.env
+.env.*
+*.log
+__pycache__/
+*.py[cod]
+
+# Local speaker calibration inputs
+/audio/*-source/
+/audio/**/*.xml

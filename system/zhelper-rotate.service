@@ -1,0 +1,12 @@
+[Unit]
+Description=zhelper: auto-rotate the Flow Z13 display
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/zhelper-display rotate-watch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

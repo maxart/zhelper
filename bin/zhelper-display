@@ -1,0 +1,79 @@
+#!/bin/bash
+# zhelper-display — internal panel refresh rate and rotation for the Z13 (user side).
+#   zhelper-display refresh <low|high|auto>    auto: 60 Hz on battery, max on AC
+#   zhelper-display rotate <normal|left-up|bottom-up|right-up>
+#   zhelper-display rotate-watch               follow the accelerometer (iio-sensor-proxy)
+
+set -uo pipefail
+OUT=${ZHELPER_OUTPUT:-eDP-1}
+# Built-in Flow Z13 touchscreen and stylus (per-device so external touchscreens/tablets stay independent).
+INTERNAL_INPUTS=${ZHELPER_INPUT_DEVICES:-"elan9008:00-04f3:451c elan9008:00-04f3:451c-stylus"}
+
+monitor_json() { hyprctl monitors -j 2>/dev/null | jq -c --arg o "$OUT" '.[] | select(.name == $o)'; }
+
+max_refresh() {
+  hyprctl monitors -j 2>/dev/null | jq -r --arg o "$OUT" '
+    .[] | select(.name == $o) | (.width|tostring) as $w | (.height|tostring) as $h
+    | [.availableModes[] | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)@(?<r>[0-9.]+)Hz") | select(.w == $w and .h == $h) | .r | tonumber]
+    | max // 60 | floor'
+}
+
+apply() {
+  local refresh=$1 transform=$2 m w h scale pos
+  m=$(monitor_json) && [[ -n $m ]] || { echo "Cannot read monitor $OUT" >&2; return 1; }
+  w=$(jq -r .width <<<"$m"); h=$(jq -r .height <<<"$m")
+  scale=$(jq -r .scale <<<"$m"); pos="$(jq -r .x <<<"$m")x$(jq -r .y <<<"$m")"
+  [[ $refresh == keep ]] && refresh=$(jq -r '.refreshRate | round' <<<"$m")
+  [[ $transform == keep ]] && transform=$(jq -r .transform <<<"$m")
+  [[ $refresh =~ ^[0-9]+$ && $transform =~ ^[0-7]$ && $scale =~ ^[0-9.]+$ ]] || exit 1
+  hyprctl eval "hl.monitor({ output = \"$OUT\", mode = \"${w}x${h}@${refresh}\", position = \"$pos\", scale = $scale, transform = $transform })" || { echo "Could not set $OUT to ${refresh} Hz" >&2; return 1; }
+  local dev
+  for dev in $INTERNAL_INPUTS; do
+    [[ $dev =~ ^[A-Za-z0-9:._-]+$ ]] || continue
+    hyprctl eval "hl.device({ name = \"$dev\", output = \"$OUT\", transform = $transform })" || { echo "Could not set input transform for $dev on $OUT" >&2; return 1; }
+  done
+  # Monitor reconfiguration completes asynchronously in Hyprland.
+  for _ in {1..10}; do
+    if monitor_json | jq -e --argjson hz "$refresh" --argjson tr "$transform" '
+      .transform == $tr and ((.refreshRate - $hz) | fabs) < 1' >/dev/null; then return 0; fi
+    sleep 0.1
+  done
+  echo "$OUT did not reach ${refresh} Hz with transform $transform" >&2
+  return 1
+}
+
+on_battery() {
+  [[ $(busctl get-property org.freedesktop.UPower /org/freedesktop/UPower org.freedesktop.UPower OnBattery 2>/dev/null) == "b true" ]]
+}
+
+case ${1:-} in
+  refresh)
+    case ${2:-auto} in
+      low) apply 60 keep ;;
+      high) apply "$(max_refresh | cut -d. -f1)" keep ;;
+      auto) if on_battery; then apply 60 keep; else apply "$(max_refresh | cut -d. -f1)" keep; fi ;;
+      *) echo "refresh <low|high|auto>" >&2; exit 1 ;;
+    esac ;;
+  rotate)
+    case ${2:-} in
+      normal) apply keep 0 ;;
+      left-up) apply keep 1 ;;
+      bottom-up) apply keep 2 ;;
+      right-up) apply keep 3 ;;
+      *) echo "rotate <normal|left-up|bottom-up|right-up>" >&2; exit 1 ;;
+    esac ;;
+  rotate-watch)
+    command -v monitor-sensor >/dev/null || { echo "iio-sensor-proxy is not installed" >&2; exit 1; }
+    monitor-sensor --accel 2>/dev/null | while read -r line; do
+      case $line in
+        *"orientation changed: "*) o=${line#*orientation changed: } ;;
+        *"Has accelerometer"*"orientation: "*) o=${line#*orientation: } ;;
+        *) continue ;;
+      esac
+      # Recent monitor-sensor adds ", tilt: vertical)" to the initial report.
+      case ${o%%[!a-z-]*} in
+        normal|left-up|bottom-up|right-up) "$0" rotate "${o%%[!a-z-]*}" ;;
+      esac
+    done ;;
+  *) sed -n '2,5p' "$0" | sed 's/^# //' >&2; exit 1 ;;
+esac

@@ -1,0 +1,441 @@
+{
+ "tuning_version": "103",
+ "topology": "hp, peq x2, fit x9, dialog",
+ "presets": {
+  "dynamic": {
+   "sections": [
+    {
+     "type": "highpass",
+     "f": 80.0,
+     "q": 0.7071
+    },
+    {
+     "type": "peaking",
+     "f": 3150.0,
+     "q": 3.0,
+     "g": -1.5
+    },
+    {
+     "type": "peaking",
+     "f": 800.0,
+     "q": 8.0,
+     "g": -4.0
+    },
+    {
+     "type": "lowshelf",
+     "f": 107.1,
+     "q": 1.0566,
+     "g": -2.12
+    },
+    {
+     "type": "peaking",
+     "f": 422.6,
+     "q": 1.4789,
+     "g": 3.33
+    },
+    {
+     "type": "peaking",
+     "f": 1367.1,
+     "q": 3.8013,
+     "g": 1.24
+    },
+    {
+     "type": "peaking",
+     "f": 2143.1,
+     "q": 1.9097,
+     "g": 1.9
+    },
+    {
+     "type": "peaking",
+     "f": 2929.9,
+     "q": 2.6468,
+     "g": 1.84
+    },
+    {
+     "type": "peaking",
+     "f": 3779.3,
+     "q": 3.7698,
+     "g": -1.4
+    },
+    {
+     "type": "peaking",
+     "f": 5785.1,
+     "q": 3.4704,
+     "g": -4.16
+    },
+    {
+     "type": "peaking",
+     "f": 8862.9,
+     "q": 2.7506,
+     "g": 1.87
+    },
+    {
+     "type": "highshelf",
+     "f": 15913.6,
+     "q": 0.6176,
+     "g": -5.16
+    },
+    {
+     "type": "peaking",
+     "f": 2500.0,
+     "q": 0.7,
+     "g": 1.88
+    }
+   ],
+   "g_in": 1.3241,
+   "broadband_offset_db": 2.44,
+   "fit_rms_db": 0.136,
+   "fit_max_err_db": 0.309,
+   "ieq": "ieq_balanced 10%",
+   "dialog_db": 1.88
+  },
+  "movie": {
+   "sections": [
+    {
+     "type": "highpass",
+     "f": 80.0,
+     "q": 0.7071
+    },
+    {
+     "type": "peaking",
+     "f": 3150.0,
+     "q": 3.0,
+     "g": -1.5
+    },
+    {
+     "type": "peaking",
+     "f": 800.0,
+     "q": 8.0,
+     "g": -4.0
+    },
+    {
+     "type": "lowshelf",
+     "f": 113.7,
+     "q": 1.5,
+     "g": -1.08
+    },
+    {
+     "type": "peaking",
+     "f": 426.4,
+     "q": 1.5221,
+     "g": 3.31
+    },
+    {
+     "type": "peaking",
+     "f": 1351.6,
+     "q": 4.8711,
+     "g": 0.91
+    },
+    {
+     "type": "peaking",
+     "f": 3140.3,
+     "q": 1.337,
+     "g": 3.82
+    },
+    {
+     "type": "peaking",
+     "f": 3710.6,
+     "q": 4.0859,
+     "g": -1.83
+    },
+    {
+     "type": "peaking",
+     "f": 5800.4,
+     "q": 4.1073,
+     "g": -3.45
+    },
+    {
+     "type": "peaking",
+     "f": 8822.0,
+     "q": 1.6642,
+     "g": 3.33
+    },
+    {
+     "type": "peaking",
+     "f": 13998.9,
+     "q": 1.3075,
+     "g": 1.62
+    },
+    {
+     "type": "highshelf",
+     "f": 2703.2,
+     "q": 1.5,
+     "g": -1.59
+    },
+    {
+     "type": "peaking",
+     "f": 2500.0,
+     "q": 0.7,
+     "g": 1.88
+    }
+   ],
+   "g_in": 1.3197,
+   "broadband_offset_db": 2.41,
+   "fit_rms_db": 0.142,
+   "fit_max_err_db": 0.333,
+   "ieq": "off",
+   "dialog_db": 1.88
+  },
+  "music": {
+   "sections": [
+    {
+     "type": "highpass",
+     "f": 80.0,
+     "q": 0.7071
+    },
+    {
+     "type": "peaking",
+     "f": 3150.0,
+     "q": 3.0,
+     "g": -1.5
+    },
+    {
+     "type": "peaking",
+     "f": 800.0,
+     "q": 8.0,
+     "g": -4.0
+    },
+    {
+     "type": "lowshelf",
+     "f": 107.1,
+     "q": 1.0566,
+     "g": -2.12
+    },
+    {
+     "type": "peaking",
+     "f": 422.6,
+     "q": 1.4789,
+     "g": 3.33
+    },
+    {
+     "type": "peaking",
+     "f": 1367.1,
+     "q": 3.8013,
+     "g": 1.24
+    },
+    {
+     "type": "peaking",
+     "f": 2143.1,
+     "q": 1.9097,
+     "g": 1.9
+    },
+    {
+     "type": "peaking",
+     "f": 2929.9,
+     "q": 2.6468,
+     "g": 1.84
+    },
+    {
+     "type": "peaking",
+     "f": 3779.3,
+     "q": 3.7698,
+     "g": -1.4
+    },
+    {
+     "type": "peaking",
+     "f": 5785.1,
+     "q": 3.4704,
+     "g": -4.16
+    },
+    {
+     "type": "peaking",
+     "f": 8862.9,
+     "q": 2.7506,
+     "g": 1.87
+    },
+    {
+     "type": "highshelf",
+     "f": 15913.6,
+     "q": 0.6176,
+     "g": -5.16
+    },
+    {
+     "type": "peaking",
+     "f": 2500.0,
+     "q": 0.7,
+     "g": 0.0
+    }
+   ],
+   "g_in": 1.3241,
+   "broadband_offset_db": 2.44,
+   "fit_rms_db": 0.136,
+   "fit_max_err_db": 0.309,
+   "ieq": "ieq_balanced 10%",
+   "dialog_db": 0.0
+  },
+  "game": {
+   "sections": [
+    {
+     "type": "highpass",
+     "f": 80.0,
+     "q": 0.7071
+    },
+    {
+     "type": "peaking",
+     "f": 3150.0,
+     "q": 3.0,
+     "g": -1.5
+    },
+    {
+     "type": "peaking",
+     "f": 800.0,
+     "q": 8.0,
+     "g": -4.0
+    },
+    {
+     "type": "lowshelf",
+     "f": 113.7,
+     "q": 1.5,
+     "g": -1.08
+    },
+    {
+     "type": "peaking",
+     "f": 426.4,
+     "q": 1.5221,
+     "g": 3.31
+    },
+    {
+     "type": "peaking",
+     "f": 1351.6,
+     "q": 4.8711,
+     "g": 0.91
+    },
+    {
+     "type": "peaking",
+     "f": 3140.3,
+     "q": 1.337,
+     "g": 3.82
+    },
+    {
+     "type": "peaking",
+     "f": 3710.6,
+     "q": 4.0859,
+     "g": -1.83
+    },
+    {
+     "type": "peaking",
+     "f": 5800.4,
+     "q": 4.1073,
+     "g": -3.45
+    },
+    {
+     "type": "peaking",
+     "f": 8822.0,
+     "q": 1.6642,
+     "g": 3.33
+    },
+    {
+     "type": "peaking",
+     "f": 13998.9,
+     "q": 1.3075,
+     "g": 1.62
+    },
+    {
+     "type": "highshelf",
+     "f": 2703.2,
+     "q": 1.5,
+     "g": -1.59
+    },
+    {
+     "type": "peaking",
+     "f": 2500.0,
+     "q": 0.7,
+     "g": 0.0
+    }
+   ],
+   "g_in": 1.3197,
+   "broadband_offset_db": 2.41,
+   "fit_rms_db": 0.142,
+   "fit_max_err_db": 0.333,
+   "ieq": "off",
+   "dialog_db": 0.0
+  },
+  "voice": {
+   "sections": [
+    {
+     "type": "highpass",
+     "f": 80.0,
+     "q": 0.7071
+    },
+    {
+     "type": "peaking",
+     "f": 3150.0,
+     "q": 3.0,
+     "g": -1.5
+    },
+    {
+     "type": "peaking",
+     "f": 800.0,
+     "q": 8.0,
+     "g": -4.0
+    },
+    {
+     "type": "lowshelf",
+     "f": 109.6,
+     "q": 1.1461,
+     "g": -5.21
+    },
+    {
+     "type": "peaking",
+     "f": 435.7,
+     "q": 1.5966,
+     "g": 3.33
+    },
+    {
+     "type": "peaking",
+     "f": 1353.8,
+     "q": 3.8427,
+     "g": 1.05
+    },
+    {
+     "type": "peaking",
+     "f": 2598.9,
+     "q": 1.1072,
+     "g": 2.75
+    },
+    {
+     "type": "peaking",
+     "f": 3803.5,
+     "q": 3.5421,
+     "g": -2.01
+    },
+    {
+     "type": "peaking",
+     "f": 5769.7,
+     "q": 3.3227,
+     "g": -4.31
+    },
+    {
+     "type": "peaking",
+     "f": 8831.4,
+     "q": 2.7799,
+     "g": 2.11
+    },
+    {
+     "type": "peaking",
+     "f": 19918.0,
+     "q": 0.6738,
+     "g": -4.34
+    },
+    {
+     "type": "highshelf",
+     "f": 11983.3,
+     "q": 1.1375,
+     "g": -5.33
+    },
+    {
+     "type": "peaking",
+     "f": 2500.0,
+     "q": 0.7,
+     "g": 3.0
+    }
+   ],
+   "g_in": 1.3005,
+   "broadband_offset_db": 2.28,
+   "fit_rms_db": 0.175,
+   "fit_max_err_db": 0.592,
+   "ieq": "off",
+   "dialog_db": 3.0
+  }
+ }
+}

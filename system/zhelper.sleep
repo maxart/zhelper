@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fan curves and PPT can be reset by firmware across suspend/hibernate.
+[ "$1" = post ] && /usr/bin/systemctl --no-block start zhelper-apply.service
+exit 0

@@ -1,0 +1,139 @@
+#!/usr/bin/python3 -I
+"""User-side AMD UMA controls. Only tee runs under polkit, never plugin code."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+DRM = Path("/sys/class/drm")
+DMI = Path("/run/udev/data/+dmi:id")
+DROPINS = Path("/etc/limine-entry-tool.d")
+CMDLINE = Path("/proc/cmdline")
+BOOT = Path("/proc/sys/kernel/random/boot_id")
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "zhelper/uma-request"
+
+
+def read(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return ""
+
+
+def pages(path):
+    params = [line for line in read(path).splitlines() if not line.lstrip().startswith("#")]
+    matches = re.findall(r'(?:^|[\s"])ttm\.pages_limit=(\d+)(?=[\s"]|$)', " ".join(params))
+    return int(matches[-1]) if matches else None
+
+
+def reservation():
+    # Never assume the internal GPU is card0, especially with a dock attached.
+    devices = [card / "device" for card in DRM.glob("card[0-9]*")
+               if re.fullmatch(r"card\d+", card.name)
+               and read(card / "device/vendor") == "0x1002"
+               and (card / "device/uma/carveout").exists()]
+    if len(devices) != 1:
+        return None
+    uma = devices[0].resolve() / "uma"
+    current = read(uma / "carveout")
+    sizes = {}
+    presets = {}
+    for line in read(uma / "carveout_options").splitlines():
+        match = re.fullmatch(r"(\d+):\s*([^()]*)\((\d+) ([MG])B\)", line.strip())
+        if not match or match[1] in sizes:
+            return None
+        key, label, amount, unit = match.groups()
+        sizes[key] = int(amount) * (1024 if unit == "G" else 1)
+        # Only named presets with a supported size get a shortcut. Auto is
+        # a Linux policy (minimal reservation plus demand-based sharing).
+        tag = label.strip().lower()
+        if tag in ("medium", "high"):
+            presets[key] = tag
+        elif sizes[key] == 4096:
+            # ASUS documents 4 GiB as the Flow Z13 factory allocation.
+            presets[key] = "default"
+    if current not in sizes or len(sizes) < 2:
+        return None
+    if min(sizes.values()) == 512:
+        presets[min(sizes, key=sizes.get)] = "auto"
+    boot = read(BOOT)
+    read_state = read(STATE)
+    pending = next((key for key, mib in sizes.items()
+                    if boot and read_state == f"{boot} {uma} {key} {mib}"), None)
+    return uma, current, sizes, pending, presets
+
+
+def installed_mib():
+    # MemTotal excludes both the UMA reservation and other firmware overhead.
+    # Only show a physical total when the full udev inventory is available.
+    data = read(DMI)
+    count = re.search(r"^E:MEMORY_ARRAY_NUM_DEVICES=(\d+)$", data, re.M)
+    sizes = re.findall(r"^E:MEMORY_DEVICE_(\d+)_SIZE=(\d+)$", data, re.M)
+    if not count or len(sizes) != int(count[1]):
+        return None
+    if {int(i) for i, _ in sizes} != set(range(len(sizes))):
+        return None
+    total = sum(int(size) for _, size in sizes)
+    return total // 2**20 if total and total % 2**20 == 0 else None
+
+
+def status():
+    # The ZHelper Limine override sorts after Omarchy's default. Removing it
+    # restores the Omarchy cap, which can be a fractional number of GiB.
+    default = pages(DROPINS / "amd-gpu-memory.conf")
+    override = pages(DROPINS / "zhelper-gtt.conf")
+    boot = pages(CMDLINE)
+    info = {"omarchyPages": default, "overridePages": override,
+            "rebootPending": (override if override is not None else default) != boot,
+            "installedMiB": installed_mib(), "options": [], "current": "", "pending": ""}
+    device = reservation()
+    if device:
+        _, current, sizes, pending, presets = device
+        info.update(current=current, pending=pending or "", presets=presets,
+                    options=[dict(index=k, mib=sizes[k]) for k in sorted(sizes, key=sizes.get)])
+    return info
+
+
+def apply(index, mib):
+    device = reservation()
+    if not device:
+        raise ValueError("No unique supported AMD GPU found")
+    uma, current, sizes, pending, _ = device
+    if index not in sizes or str(sizes[index]) != mib:
+        raise ValueError("VRAM options changed. Reopen the Memory tab.")
+    if pending:
+        raise ValueError("A VRAM change is already scheduled for the next boot")
+    if current == index:
+        return
+    boot = read(BOOT)
+    if not boot:
+        raise ValueError("Cannot identify the current boot")
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["/usr/bin/tee", str(uma / "carveout")]
+    reason = f"ZHelper needs to reserve {mib} MiB of VRAM at the next boot"
+    subprocess.run(["/usr/bin/omarchy-shell", "-q", "omarchy.polkit", "expect", " ".join(cmd), reason],
+                   stdout=subprocess.DEVNULL, timeout=5)
+    subprocess.run(["/usr/bin/pkexec", "--disable-internal-agent", *cmd],
+                   input=index + "\n", text=True, stdout=subprocess.DEVNULL, check=True)
+    # The driver reports the running reservation until reboot. Track only
+    # requests accepted by the driver and ignore them on subsequent boots.
+    try:
+        STATE.write_text(f"{boot} {uma} {index} {mib}\n")
+    except OSError as exc:
+        print(f"VRAM change accepted. Reboot to apply. Cannot save reminder: {exc}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["status"]:
+            print(json.dumps(status()))
+        elif len(sys.argv) == 4 and sys.argv[1] == "apply":
+            apply(*sys.argv[2:])
+        else:
+            sys.exit("Usage: gpu-memory status | apply INDEX MiB")
+    except subprocess.CalledProcessError:
+        sys.exit("VRAM change cancelled or rejected")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        sys.exit(str(exc))

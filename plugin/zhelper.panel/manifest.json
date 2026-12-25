@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "zhelper.panel",
+  "name": "ZHelper",
+  "version": "1.3.0",
+  "author": "MAXART",
+  "license": "MIT",
+  "description": "Omarchy controls for power, cooling, charging, display, GPU memory and audio on the ASUS ROG Flow Z13 (GZ302).",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "ZHelper",
+    "description": "Show the active power mode and open the Flow Z13 controls.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "refreshRate": "60"
+    },
+    "schema": [
+      {
+        "key": "refreshRate",
+        "type": "enum",
+        "label": "Refresh rate",
+        "options": ["60", "180"],
+        "defaultValue": "60",
+        "description": "Internal panel refresh rate on both battery and AC."
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+[Unit]
+Description=zhelper: re-apply Flow Z13 tuning (AC change / resume)
+After=power-profiles-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/zhelper apply --delay 2
